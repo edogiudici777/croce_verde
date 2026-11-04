@@ -176,6 +176,36 @@ async function sset(key, value) {
   }
 }
 
+// scarica un backup completo di TUTTI i dati dell'app (letti freschi dal database)
+async function downloadBackup() {
+  const keys = [
+    KEY_PEOPLE, KEY_AVAIL, KEY_ASSIGN, KEY_GALLEY, KEY_CONFIG,
+    KEY_ALERTS, KEY_PUBLISHED, KEY_REPORTS, KEY_IMPORTED, KEY_EMOJIS,
+  ];
+  const dati = {};
+  let errori = 0;
+  for (const k of keys) {
+    try { dati[k] = await sget(k, null); } catch { errori++; dati[k] = null; }
+  }
+  const backup = {
+    app: "TurniSquadra",
+    versione: 1,
+    creato: new Date().toISOString(),
+    dati,
+  };
+  const oggi = new Date().toISOString().slice(0, 10);
+  const blob = new Blob([JSON.stringify(backup, null, 1)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `backup-turnisquadra-${oggi}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  if (errori > 0) window.alert("Backup scaricato, ma alcune parti non si sono lette (" + errori + "). Riprova se la connessione era instabile.");
+}
+
 /* ===========================================================================
    ROOT
    =========================================================================== */
@@ -1202,14 +1232,17 @@ function ReportCapo({ turni, people, savePeople, reports, saveReports, imported,
             Somma lo storico importato e i turni che assegni in app (contati quando diventano passati). Dopomezza, centralino e D3 sono evidenziati: chi li fa va premiato. Le celle sono modificabili.
           </p>
         </div>
-        {!imported?.done && (
-          <button className="tap" style={S.primaryBtn} onClick={() => {
-            // doppia conferma: sovrascrive tutto. Da usare solo su un database vuoto/nuovo.
-            if (!window.confirm("ATTENZIONE: questo carica i dati di base e SOVRASCRIVE la squadra e i turni attuali. Va usato solo la primissima volta, su un'app vuota. Se l'app è già in uso, NON procedere. Continuare?")) return;
-            if (!window.confirm("Sei davvero sicura? Tutti i dati attuali verranno sostituiti con quelli di base. Questa azione non si annulla.")) return;
-            importStorico();
-          }}>⬇️ Importa dati iniziali</button>
-        )}
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button className="tap" style={S.backupBtn} onClick={downloadBackup}>💾 Scarica backup</button>
+          {!imported?.done && (
+            <button className="tap" style={S.primaryBtn} onClick={() => {
+              // doppia conferma: sovrascrive tutto. Da usare solo su un database vuoto/nuovo.
+              if (!window.confirm("ATTENZIONE: questo carica i dati di base e SOVRASCRIVE la squadra e i turni attuali. Va usato solo la primissima volta, su un'app vuota. Se l'app è già in uso, NON procedere. Continuare?")) return;
+              if (!window.confirm("Sei davvero sicura? Tutti i dati attuali verranno sostituiti con quelli di base. Questa azione non si annulla.")) return;
+              importStorico();
+            }}>⬇️ Importa dati iniziali</button>
+          )}
+        </div>
       </div>
 
       <div style={S.subnav}>
@@ -1377,8 +1410,14 @@ function downloadTurnoICS(turno, sheet, meName) {
 
   // trovo l'equipaggio (o gli equipaggi) in cui compare la persona, e prendo le fasce.
   // Attenzione: i nomi nel foglio possono avere un'emoji davanti ("🦊 Dugoni Sergio"),
-  // quindi confronto togliendo eventuali emoji/simboli iniziali.
-  const pulisci = (s) => (s || "").replace(/^[^\p{L}]+/u, "").trim();
+  // quindi confronto togliendo eventuali simboli/emoji iniziali.
+  // NB: niente \p{...} nella regex, perché manda in errore Safari su iPhone (schermo bianco).
+  const pulisci = (s) => {
+    let t = (s || "").trim();
+    // rimuovo dall'inizio tutto ciò che non è una lettera latina (emoji, simboli, spazi)
+    while (t.length && !/[A-Za-zÀ-ÿ]/.test(t[0])) t = t.slice(1);
+    return t.trim();
+  };
   const meClean = pulisci(meName);
   let start = null, end = null, mioEqui = "";
   if (meClean) {
@@ -3344,6 +3383,7 @@ const S = {
 
   toolbar: { display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 14, marginBottom: 18, flexWrap: "wrap" },
   primaryBtn: { background: "var(--cv)", color: "#fff", border: 0, padding: "12px 18px", borderRadius: 11, fontWeight: 700, fontSize: 14 },
+  backupBtn: { background: "var(--panel-2)", color: "var(--ink)", border: "1px solid var(--line)", padding: "12px 18px", borderRadius: 11, fontWeight: 700, fontSize: 14 },
 
   accordion: { background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 14, overflow: "hidden" },
   accHead: { width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 18px", background: "transparent", border: 0, color: "var(--ink)" },
