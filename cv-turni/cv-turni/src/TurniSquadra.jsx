@@ -2302,20 +2302,26 @@ function CrewEditor({ turno, half, crewIndex, crew, people, pById, availability,
         </div>
       </div>
       <div style={S.crewTimesRow}>
-        <input
-          style={S.crewTimeInput}
-          value={c.inSede ?? ""}
-          onChange={(e) => setField("inSede", e.target.value)}
-          placeholder="In sede ore…"
-          title="Orario di ritrovo in sede"
-        />
-        <input
-          style={S.crewTimeInput}
-          value={c.fascia ?? defaultFascia(turno, half)}
-          onChange={(e) => setField("fascia", e.target.value)}
-          placeholder="Fascia (es. 20:00-00:00)"
-          title="Fascia oraria del turno"
-        />
+        <label style={S.crewTimeField}>
+          <span style={S.crewTimeLbl}>🕐 In sede ore</span>
+          <input
+            style={S.crewTimeInput}
+            value={c.inSede ?? defaultInSede(turno, half)}
+            onChange={(e) => setField("inSede", e.target.value)}
+            placeholder={defaultInSede(turno, half)}
+            title="Orario di ritrovo in sede"
+          />
+        </label>
+        <label style={S.crewTimeField}>
+          <span style={S.crewTimeLbl}>⏱️ Orario turno</span>
+          <input
+            style={S.crewTimeInput}
+            value={c.fascia ?? defaultFascia(turno, half)}
+            onChange={(e) => setField("fascia", e.target.value)}
+            placeholder={defaultFascia(turno, half)}
+            title="Fascia oraria di operatività"
+          />
+        </label>
       </div>
       <SlotSelect
         label="Autista" icon="🚑" role="autista"
@@ -2384,7 +2390,7 @@ function buildSheet(turno, people, assignments, availability, crewsFor, pById, a
       crews.push({
         n: i + 1,
         name: c.name || defaultCrewName(turno, h.key, i),
-        inSede: c.inSede || "",
+        inSede: c.inSede || defaultInSede(turno, h.key),
         fascia: c.fascia || defaultFascia(turno, h.key),
         autista: slotName(c.autista, pById),
         capo: slotName(c.capo, pById),
@@ -2516,9 +2522,50 @@ function defaultCrewName(turno, half, index) {
   return `${index + 1}° Equipaggio`;
 }
 // fascia oraria di default
+// giorno della settimana del turno: 0=dom, 1=lun ... 6=sab
+function dowOf(turno) { return turno.date.getDay(); }
+
+// fascia oraria di operatività di default, in base al giorno della settimana
 function defaultFascia(turno, half) {
-  if (isDiurnaTurno(turno)) return half === "pre" ? "08:00-14:00" : "14:00-20:00";
-  return half === "pre" ? "20:00-00:00" : "00:00-06:00";
+  const g = dowOf(turno);
+  if (isDiurnaTurno(turno)) {
+    // diurne (sab/dom): mattina 07:30-12:30, pomeriggio 12:30-18:30
+    return half === "pre" ? "07:30-12:30" : "12:30-18:30";
+  }
+  // NOTTURNE
+  if (half === "pre") {
+    // sabato e domenica sera iniziano prima (18:30); lun-ven alle 20:00
+    return (g === 6 || g === 0) ? "18:30-00:00" : "20:00-00:00";
+  } else {
+    // dopo mezzanotte: fine 07:30 se il giorno DOPO è sab/dom (cioè notte di ven o sab), altrimenti 06:00
+    const fineLunga = (g === 5 || g === 6); // venerdì e sabato notte → 07:30
+    return fineLunga ? "00:00-07:30" : "00:00-06:00";
+  }
+}
+
+// orario di arrivo "in sede" di default = mezz'ora prima dell'inizio della fascia
+function defaultInSede(turno, half) {
+  const f = defaultFascia(turno, half);
+  const m = /^(\d{1,2})[:.](\d{2})/.exec(f || "");
+  if (!m) return "";
+  let h = +m[1], mm = +m[2];
+  mm -= 30;
+  if (mm < 0) { mm += 60; h -= 1; if (h < 0) h += 24; }
+  return `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+
+// orario di fine del centralino "dopo mezzanotte" di default (= fine del turno)
+function defaultCentralinoPostFine(turno) {
+  const g = dowOf(turno);
+  return (g === 5 || g === 6) ? "07:30" : "06:30";
+}
+// orario di default del centralino per metà
+function defaultCentralinoOrario(turno, half) {
+  if (isDiurnaTurno(turno)) return half === "pre" ? "07:30-12:30" : "12:30-18:30";
+  const g = dowOf(turno);
+  const inizioPre = (g === 6 || g === 0) ? "18:30" : "19:00"; // il centralino inizia poco prima
+  if (half === "pre") return `${inizioPre}-00:00`;
+  return `00:00-${defaultCentralinoPostFine(turno)}`;
 }
 
 // vista del foglio (usata in-app per i compagni)
@@ -2635,10 +2682,16 @@ function SheetView({ turno, sheet, message, pubInfo, showCalendar, meName }) {
   );
 }
 
-function SlotSelect({ label, icon, value, options, onChange, warnDoubleRole, subsSuggeriti }) {
+function SlotSelect({ label, icon, role, value, options, onChange, warnDoubleRole, subsSuggeriti }) {
   const ext = isExt(value);
   const showWarn = !ext && warnDoubleRole && value && warnDoubleRole(value);
-  const subs = subsSuggeriti || [];
+  // rimpiazzi segnalati, filtrati per ruolo dello slot:
+  // autista → solo rimpiazzi autisti; capo → solo capi; soccorritore → tutti (chi è autista/capo può fare il soccorritore)
+  const subs = (subsSuggeriti || []).filter((s) => {
+    if (role === "autista") return s.role === "autista";
+    if (role === "capo") return s.role === "capo";
+    return true; // soccorritore: tutti
+  });
 
   const addExternal = () => {
     const name = window.prompt("Nome dell'esterno (non rimpiazzo):");
@@ -3057,10 +3110,10 @@ function CentralinoEditor({ turno, turni, people, pById, availability, assignmen
             <div style={S.centralinoHalfRow}>
               <span style={S.centralinoHalfLabel}>{halfIcon(turno, half)} {halfLabel(turno, half)}</span>
               <input
-                style={{ ...S.crewTimeInput, maxWidth: 150 }}
-                value={slot.orario || ""}
+                style={{ ...S.crewTimeInput, maxWidth: 160 }}
+                value={slot.orario ?? defaultCentralinoOrario(turno, half)}
                 onChange={(e) => setOrario(half, e.target.value)}
-                placeholder="Orario (es. 19:00-23:30)"
+                placeholder={defaultCentralinoOrario(turno, half)}
               />
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -3481,7 +3534,9 @@ const S = {
   // dimensione equipaggio
   crewHeadRow: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8 },
   crewNameInput: { flex: 1, minWidth: 0, background: "var(--panel)", color: "var(--cv)", border: "1px solid var(--line)", borderRadius: 8, padding: "6px 8px", fontSize: 14, fontWeight: 700 },
-  crewTimesRow: { display: "flex", gap: 6, marginBottom: 10 },
+  crewTimesRow: { display: "flex", gap: 8, marginBottom: 10 },
+  crewTimeField: { flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 3 },
+  crewTimeLbl: { fontSize: 10.5, color: "var(--ink-soft)", fontWeight: 600 },
   crewTimeInput: { flex: 1, minWidth: 0, background: "var(--panel)", color: "var(--ink-soft)", border: "1px solid var(--line)", borderRadius: 8, padding: "6px 8px", fontSize: 12 },
   centralinoBox: { background: "rgba(91,155,240,.06)", border: "1px solid var(--line)", borderRadius: 12, padding: 14, marginTop: 12 },
   centralinoHalfRow: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 8 },
