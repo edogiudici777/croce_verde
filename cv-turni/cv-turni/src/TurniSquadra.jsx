@@ -1767,6 +1767,33 @@ function galleyGapForPerson(turni, galley, turnoId, personId) {
   return targetIdx - lastIdx[personId];
 }
 
+// ultima volta VERA che una persona ha portato la cambusa, guardando solo i turni PRECEDENTI
+// a quello corrente. Ritorna { mai, turniFa, data } dove data è un Date.
+function galleyLastInfo(turni, galley, turnoId, personId) {
+  const order = galleyOrder(turni);
+  const targetIdx = order.findIndex((t) => t.id === turnoId);
+  const limite = targetIdx < 0 ? order.length : targetIdx; // conto solo i turni prima
+  // scorro all'indietro dal turno prima di quello corrente
+  for (let i = limite - 1; i >= 0; i--) {
+    const t = order[i];
+    const ids = galley[t.id] || [];
+    if (ids.includes(personId)) {
+      return { mai: false, turniFa: limite - i, data: t.date };
+    }
+  }
+  // non trovata nei turni generati: controllo lo storico (histgalley)
+  let ultimaData = null;
+  Object.entries(galley || {}).forEach(([key, ids]) => {
+    if (!key.startsWith("histgalley:")) return;
+    if (!(ids || []).includes(personId)) return;
+    const parts = key.split(":"); // histgalley:cognome:data:n
+    const d = parseISO(parts[2]);
+    if (!ultimaData || d > ultimaData) ultimaData = d;
+  });
+  if (ultimaData) return { mai: false, turniFa: null, data: ultimaData };
+  return { mai: true, turniFa: null, data: null };
+}
+
 /* ===========================================================================
    HOTNESS — quanto una persona è "calda" per un posto scomodo (cambusa, centralino, D3)
    Alta (verde) = non lo fa da tanto o mai → tocca a lei. Bassa (rosso) = l'ha fatto da poco.
@@ -2161,6 +2188,7 @@ function TurniCapo({ turni, people, availability, assignments, saveAssign, galle
                     people={people}
                     pById={pById}
                     availability={availability}
+                    assignments={assignments}
                     galley={galley}
                     saveGalley={saveGalley}
                   />
@@ -3081,33 +3109,52 @@ function AbsentDetails({ turno, people, availability }) {
 }
 
 /* ---------- editor cambusa (misto: propone il giro, avvisa se scegli chi l'ha fatta da poco) ---------- */
-function GalleyEditor({ turno, turni, people, pById, availability, galley, saveGalley }) {
+function GalleyEditor({ turno, turni, people, pById, availability, assignments, galley, saveGalley }) {
   const cur = galley[turno.id] || [];
 
-  // presenti a questo turno (chi ha dato disponibilità, permessi inclusi se scendono)
-  const present = useMemo(() => people.filter((p) => {
-    const a = availability[turno.id]?.[p.id];
-    return a && (a.pre === "ENTRAMBE" || a.post === "ENTRAMBE");
-  }), [people, availability, turno.id]);
+  // SOLO chi è effettivamente in equipaggio o centralino di questo turno
+  const present = useMemo(() => {
+    const a = assignments[turno.id] || {};
+    const ids = new Set();
+    ["pre", "post"].forEach((half) => (a[half] || []).forEach((c) => {
+      [c.autista, c.capo, ...(c.soccorritori || [])].forEach((id) => { if (id) ids.add(id); });
+    }));
+    const cen = a.centralino;
+    if (Array.isArray(cen)) cen.forEach((id) => id && ids.add(id));
+    else if (cen) ["pre", "post"].forEach((h) => (cen[h]?.people || []).forEach((id) => id && ids.add(id)));
+    // solo persone interne (no esterni) e che esistono in anagrafica
+    return [...ids].map((id) => pById[id]).filter(Boolean);
+  }, [assignments, turno.id, pById]);
 
-  // statistiche del giro (conta tutti i turni)
   const { order, count, lastIdx } = useMemo(() => galleyCounts(turni, galley), [turni, galley]);
-  const gapOf = (pid) => galleyGapForPerson(turni, galley, turno.id, pid);
   const hot = (pid) => hotnessFrom(order, lastIdx, count, turno.id, pid);
-  const mark = (pid) => { const h = hot(pid); return h >= 0.66 ? "🟢" : h >= 0.33 ? "🟡" : "🔴"; };
+  const lastInfo = (pid) => galleyLastInfo(turni, galley, turno.id, pid);
 
-  // ordina i presenti per "chi tocca": prima chi non l'ha mai fatta / gap maggiore, poi meno volte
+  // testo "ultima cambusa": es. "4 turni fa · 12 set" oppure "mai"
+  const MESI_BREVI = ["gen","feb","mar","apr","mag","giu","lug","ago","set","ott","nov","dic"];
+  const ultimaTxt = (pid) => {
+    const info = lastInfo(pid);
+    if (info.mai) return "mai";
+    const dataStr = info.data ? `${info.data.getDate()} ${MESI_BREVI[info.data.getMonth()]}` : "";
+    if (info.turniFa != null) return `${info.turniFa} ${info.turniFa === 1 ? "turno" : "turni"} fa${dataStr ? ` · ${dataStr}` : ""}`;
+    return dataStr || "tempo fa";
+  };
+
+  // ordine: chi non la porta da più tempo (o mai) in cima
   const ranked = useMemo(() => {
+    const rank = (p) => {
+      const info = lastInfo(p.id);
+      if (info.mai) return 1e9;              // mai portata → primissimo
+      if (info.turniFa != null) return info.turniFa; // più turni fa → più in alto
+      return 1e6;                             // storico senza indice → molto in alto
+    };
     return [...present].sort((a, b) => {
-      const ga = gapOf(a.id), gb = gapOf(b.id);
-      if (gb !== ga) return gb - ga; // gap maggiore prima
-      const ca = count[a.id] || 0, cb = count[b.id] || 0;
-      if (ca !== cb) return ca - cb; // meno volte prima
+      const d = rank(b) - rank(a);
+      if (d !== 0) return d;
       return a.name.localeCompare(b.name);
     });
-  }, [present, count, turni, galley, turno.id]);
+  }, [present, turni, galley, turno.id]);
 
-  // i due suggeriti dal giro (esclusi quelli già scelti manualmente per non ripeterli)
   const suggeriti = ranked.filter((p) => !cur.includes(p.id)).slice(0, 2);
 
   const set = (idx, value) => {
@@ -3125,45 +3172,45 @@ function GalleyEditor({ turno, turni, people, pById, availability, galley, saveG
 
   return (
     <div style={S.galleyBox}>
-      <div style={S.galleyTitle}>🍝 Cambusa — chi porta da mangiare <span style={S.hotHint}>🟢 tocca a lui · 🔴 fatto da poco</span></div>
+      <div style={S.galleyTitle}>🍝 Cambusa — chi porta da mangiare <span style={S.hotHint}>in alto chi non la porta da più tempo</span></div>
 
-      <div style={S.galleyHint}>
-        <span>
-          {suggeriti.length > 0
-            ? <>Tocca a: <b>{suggeriti.map((p) => p.name).join(" e ")}</b></>
-            : "Nessun suggerimento disponibile"}
-        </span>
-        {suggeriti.length > 0 && (
-          <button className="tap" style={S.galleySuggBtn} onClick={applicaSuggeriti}>Usa suggeriti</button>
-        )}
-      </div>
+      {present.length === 0 ? (
+        <div style={S.helper}>Assegna prima gli equipaggi: la cambusa si sceglie tra chi è in turno.</div>
+      ) : (
+        <>
+          <div style={S.galleyHint}>
+            <span>
+              {suggeriti.length > 0
+                ? <>Tocca a: <b>{suggeriti.map((p) => p.name).join(" e ")}</b></>
+                : "Nessun suggerimento disponibile"}
+            </span>
+            {suggeriti.length > 0 && (
+              <button className="tap" style={S.galleySuggBtn} onClick={applicaSuggeriti}>Usa suggeriti</button>
+            )}
+          </div>
 
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-        {[0, 1].map((i) => {
-          const val = cur[i];
-          const gap = val ? gapOf(val) : Infinity;
-          const recent = val && gap !== Infinity && gap < GALLEY_RECENT;
-          return (
-            <div key={i} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <select
-                style={{ ...S.slotSelect, minWidth: 160, ...(recent ? { borderColor: "var(--c-pre)" } : {}) }}
-                value={val || ""}
-                onChange={(e) => set(i, e.target.value)}
-              >
-                <option value="">— scegli —</option>
-                {ranked.map((p) => {
-                  const c = count[p.id] || 0;
-                  return <option key={p.id} value={p.id}>{mark(p.id)} {p.name}{c ? ` (${c}×)` : " (mai)"}</option>;
-                })}
-              </select>
-              {val && <HotDot h={hot(val)} count={count[val] || 0} />}
-              {recent && (
-                <span style={S.galleyWarn}>⚠️ l'ha portata da poco ({gap} {gap === 1 ? "turno" : "turni"} fa)</span>
-              )}
-            </div>
-          );
-        })}
-      </div>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            {[0, 1].map((i) => {
+              const val = cur[i];
+              return (
+                <div key={i} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <select
+                    style={{ ...S.slotSelect, minWidth: 220 }}
+                    value={val || ""}
+                    onChange={(e) => set(i, e.target.value)}
+                  >
+                    <option value="">— scegli —</option>
+                    {ranked.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name} — ultima: {ultimaTxt(p.id)}</option>
+                    ))}
+                  </select>
+                  {val && <span style={S.galleyLastLine}>🍝 ultima volta: <b>{ultimaTxt(val)}</b></span>}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -3557,6 +3604,7 @@ const S = {
   backupBtn: { background: "var(--panel-2)", color: "var(--ink)", border: "1px solid var(--line)", padding: "12px 18px", borderRadius: 11, fontWeight: 700, fontSize: 14 },
   dangerBtn: { background: "rgba(226,87,76,.12)", color: "var(--c-absent)", border: "1px solid var(--c-absent)", padding: "10px 14px", borderRadius: 10, fontWeight: 700, fontSize: 13 },
   manualTag: { fontSize: 11, color: "var(--ink-soft)", fontStyle: "italic" },
+  galleyLastLine: { fontSize: 12, color: "var(--ink-soft)" },
   modalOverlay: { position: "fixed", inset: 0, background: "rgba(0,0,0,.5)", zIndex: 9998, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 },
   modalBox: { background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 18, padding: 20, maxWidth: 380, width: "100%", maxHeight: "90vh", overflowY: "auto" },
   modalClose: { background: "var(--panel-2)", border: "1px solid var(--line)", borderRadius: 8, width: 32, height: 32, color: "var(--ink-soft)", fontSize: 14 },
