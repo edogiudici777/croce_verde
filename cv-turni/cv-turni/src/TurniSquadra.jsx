@@ -158,6 +158,7 @@ const KEY_PUBLISHED = "cv:published";     // { [turnoId]: { at:iso, message:stri
 const KEY_REPORTS = "cv:reports";         // { [YYYY-MM]: { nturni, persone:{ [cognome]: {...counts} } } } — override/storico
 const KEY_IMPORTED = "cv:imported";       // { done: bool } — flag storico già importato
 const KEY_EMOJIS = "cv:emojis";           // { [personId]: "🦊" } — avatar scelto da ciascuno
+const KEY_DIETS = "cv:diets";             // { [personId]: "intolleranza/dieta fissa del profilo" }
 const KEY_MANUAL = "cv:manual";           // [ "2026-12-25:diurna", ... ] — turni creati a mano dal capo
 
 async function sget(key, fallback) {
@@ -181,7 +182,7 @@ async function sset(key, value) {
 async function downloadBackup() {
   const keys = [
     KEY_PEOPLE, KEY_AVAIL, KEY_ASSIGN, KEY_GALLEY, KEY_CONFIG,
-    KEY_ALERTS, KEY_PUBLISHED, KEY_REPORTS, KEY_IMPORTED, KEY_EMOJIS,
+    KEY_ALERTS, KEY_PUBLISHED, KEY_REPORTS, KEY_IMPORTED, KEY_EMOJIS, KEY_DIETS,
   ];
   const dati = {};
   let errori = 0;
@@ -225,6 +226,7 @@ export default function App() {
   const [reports, setReports] = useState({});
   const [imported, setImported] = useState({});
   const [emojis, setEmojis] = useState({});
+  const [diets, setDiets] = useState({});
   const [manualTurni, setManualTurni] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saveState, setSaveState] = useState("idle"); // idle | saving | saved | error
@@ -258,6 +260,7 @@ export default function App() {
       const rep = await sget(KEY_REPORTS, {});
       const imp = await sget(KEY_IMPORTED, {});
       const emo = await sget(KEY_EMOJIS, {});
+      const die = await sget(KEY_DIETS, {});
       const man = await sget(KEY_MANUAL, []);
       setPeople(p);
       setAvailability(a);
@@ -269,6 +272,7 @@ export default function App() {
       setReports(rep);
       setImported(imp);
       setEmojis(emo);
+      setDiets(die);
       setManualTurni(Array.isArray(man) ? man : []);
       setLoading(false);
     })();
@@ -358,6 +362,7 @@ export default function App() {
   const savePublished = (next) => { setPublished(next); persist(KEY_PUBLISHED, next); };
   const saveReports = (next) => { setReports(next); persist(KEY_REPORTS, next); };
   const saveEmojis = (next) => { setEmojis(next); persist(KEY_EMOJIS, next); };
+  const saveDiets = (next) => { setDiets(next); persist(KEY_DIETS, next); };
   // crea un turno manuale (data + tipo). addManualTurno("2026-12-25", "diurna")
   const addManualTurno = (dateISO, kind) => {
     const id = kind === "diurna" ? `${dateISO}:diurna` : dateISO;
@@ -423,6 +428,8 @@ export default function App() {
           galley={galley}
           emojis={emojis}
           saveEmojis={saveEmojis}
+          diets={diets}
+          saveDiets={saveDiets}
         />
       )}
       {tab === "capo" && (
@@ -548,7 +555,7 @@ function NotificationButton() {
   );
 }
 
-function CompagniView({ turni, people, availability, saveAvail, saveMyAvail, alerts, saveAlerts, published, assignments, crewsFor, galley, emojis, saveEmojis }) {
+function CompagniView({ turni, people, availability, saveAvail, saveMyAvail, alerts, saveAlerts, published, assignments, crewsFor, galley, emojis, saveEmojis, diets, saveDiets }) {
   // ricorda chi sei tra un'apertura e l'altra (salvato nel browser di questo telefono)
   const [personId, setPersonIdRaw] = useState(() => {
     try { return localStorage.getItem("cv:me") || ""; } catch { return ""; }
@@ -569,7 +576,7 @@ function CompagniView({ turni, people, availability, saveAvail, saveMyAvail, ale
     return turni
       .filter((t) => !isPast(t) && (galley?.[t.id] || []).includes(personId))
       .map((t) => {
-        const sheet = buildSheet(t, people, assignments, availability, crewsFor, pById, alerts);
+        const sheet = buildSheet(t, people, assignments, availability, crewsFor, pById, alerts, diets);
         return { turno: t, mealCount: sheet.mealCount, diets: sheet.diets };
       });
   }, [personId, turni, galley, people, assignments, availability, crewsFor, pById, alerts]);
@@ -688,7 +695,7 @@ function CompagniView({ turni, people, availability, saveAvail, saveMyAvail, ale
             <div key={t.id} style={{ marginBottom: 14 }}>
               <SheetView
                 turno={t}
-                sheet={buildSheet(t, people, assignments, availability, crewsFor, pById, alerts)}
+                sheet={buildSheet(t, people, assignments, availability, crewsFor, pById, alerts, diets)}
                 message={published[t.id]?.message}
                 pubInfo={published[t.id]}
                 showCalendar
@@ -771,6 +778,23 @@ function CompagniView({ turni, people, availability, saveAvail, saveMyAvail, ale
             if (e) next[personId] = e; else delete next[personId];
             saveEmojis(next);
           }} />
+
+          <div style={S.dietBox}>
+            <div style={{ fontWeight: 700, fontSize: 14, color: "var(--ink)" }}>🥗 Le tue intolleranze / dieta</div>
+            <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>Scrivile una volta: compariranno a chi porta la cambusa quando mangi in sede. Lascia vuoto se non ne hai.</div>
+            <input
+              style={{ ...S.slotSelect, width: "100%", maxWidth: "none" }}
+              placeholder="Es. celiaco, no lattosio, vegetariano…"
+              value={(diets || {})[personId] || ""}
+              onChange={(e) => {
+                const v = e.target.value;
+                const next = { ...(diets || {}) };
+                if (v.trim()) next[personId] = v; else delete next[personId];
+                saveDiets(next);
+              }}
+            />
+          </div>
+
           {me.permesso && (
             <div style={{ ...S.bigCard, marginTop: 8, borderColor: "var(--c-post)" }}>
               <h2 style={{ ...S.h2, marginBottom: 6 }}>Sei in permesso 🌴</h2>
@@ -2517,7 +2541,7 @@ function slotName(v, pById) {
 }
 
 // costruisce i dati del foglio per un turno: equipaggi + assenti raggruppati per motivo + non risposto
-function buildSheet(turno, people, assignments, availability, crewsFor, pById, alerts) {
+function buildSheet(turno, people, assignments, availability, crewsFor, pById, alerts, profileDiets) {
   const halfDefs = HALF_KEYS.map((key) => ({ key, label: halfLabel(turno, key) }));
   const halves = halfDefs.map((h) => {
     const savedCrews = assignments[turno.id]?.[h.key] || [];
@@ -2638,7 +2662,11 @@ function buildSheet(turno, people, assignments, availability, crewsFor, pById, a
     const a = availability[turno.id]?.[p.id];
     if (a && a.meal === true) {
       mealCount++;
-      if (a.diet && a.diet.trim()) diets.push(`${p.name}: ${a.diet.trim()}`);
+      // dieta del turno (ha precedenza) oppure intolleranza fissa del profilo
+      const dietaTurno = a.diet && a.diet.trim();
+      const dietaProfilo = profileDiets && profileDiets[p.id] && profileDiets[p.id].trim();
+      const dieta = dietaTurno || dietaProfilo;
+      if (dieta) diets.push(`${p.name}: ${dieta}`);
     }
   });
   // rimpiazzi esterni che mangiano (dai record segnalati)
@@ -3694,6 +3722,7 @@ const S = {
   cambusaLine: { marginTop: 12, fontSize: 13, color: "var(--ink-soft)", background: "rgba(240,180,41,.08)", borderRadius: 8, padding: "8px 12px" },
   cambusaLineMe: { color: "#9a6a00", background: "rgba(240,180,41,.20)", fontWeight: 600 },
   emojiBox: { marginTop: 12, background: "var(--panel-2)", border: "1px solid var(--line)", borderRadius: 14, padding: 14 },
+  dietBox: { marginTop: 12, background: "rgba(31,174,90,.06)", border: "1px solid var(--line)", borderRadius: 14, padding: 14 },
   emojiToggle: { background: "var(--c-both)", color: "#fff", border: "none", borderRadius: 8, padding: "7px 14px", fontSize: 13, fontWeight: 700 },
   emojiClear: { background: "var(--panel)", color: "var(--ink-soft)", border: "1px solid var(--line)", borderRadius: 8, padding: "7px 11px", fontSize: 13 },
   emojiGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(44px, 1fr))", gap: 6, marginTop: 12 },
