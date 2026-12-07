@@ -1573,14 +1573,16 @@ function downloadSheetPDF(turno, sheet, message) {
         ? `<td class="val ${s.ext ? "rimp" : ""}">${esc(s.name)}</td>`
         : `<td class="val empty">— scoperto —</td>`;
     const soccRows = c.soccorritori.map((s) => `<tr><td class="rl">SOCC</td>${cell(s)}</tr>`).join("");
+    const avRow = c.wantAutista === false ? "" : `<tr><td class="rl">AV</td>${cell(c.autista)}</tr>`;
+    const csRow = c.wantCapo === false ? "" : `<tr><td class="rl">CS</td>${cell(c.capo)}</tr>`;
     const orario = `${c.inSede ? `in sede ${esc(c.inSede)} · ` : ""}${esc(c.fascia)}`;
     return `
       <div class="card" style="border-color:${col}">
         <div class="cardhead" style="background:${col}"><span class="cn">${esc(c.name)}</span></div>
         <div class="ct">🕐 ${orario}</div>
         <table>
-          <tr><td class="rl">AV</td>${cell(c.autista)}</tr>
-          <tr><td class="rl">CS</td>${cell(c.capo)}</tr>
+          ${avRow}
+          ${csRow}
           ${soccRows}
         </table>
       </div>`;
@@ -2263,8 +2265,8 @@ function PublishBlock({ turno, people, pById, availability, assignments, crewsFo
         const orario = `${c.inSede ? `in sede ${c.inSede}, ` : ""}${c.fascia}`;
         lines.push(`  ${c.name} (${orario}):`);
         const line = (role, s) => lines.push(`   • ${role}: ${s ? s.name + (s.ext ? " (rimpiazzo)" : "") : "— scoperto —"}`);
-        line("Autista", c.autista);
-        line("Capo", c.capo);
+        if (c.wantAutista !== false) line("Autista", c.autista);
+        if (c.wantCapo !== false) line("Capo", c.capo);
         c.soccorritori.forEach((s, i) => line(c.soccorritori.length === 1 ? "Soccorritore" : `Soccorritore ${i + 1}`, s));
       });
       lines.push("");
@@ -2360,13 +2362,12 @@ function coverageStats(t, a, crewsFor) {
     const crews = a?.[half] || [];
     for (let i = 0; i < nCrews; i++) {
       const c = crews[i];
-      const size = c?.size || 4;
-      total += size;
+      const shape = crewShape(c);
+      total += (shape.wantAutista ? 1 : 0) + (shape.wantCapo ? 1 : 0) + shape.nSocc;
       if (c) {
-        if (c.autista) filled++;
-        if (c.capo) filled++;
-        const need = size - 2;
-        filled += (c.soccorritori || []).filter(Boolean).slice(0, need).length;
+        if (shape.wantAutista && c.autista) filled++;
+        if (shape.wantCapo && c.capo) filled++;
+        filled += (c.soccorritori || []).filter(Boolean).slice(0, shape.nSocc).length;
       }
     }
   }
@@ -2385,8 +2386,10 @@ function CoverageBadge({ stats }) {
 /* ---------- editor singolo equipaggio ---------- */
 function CrewEditor({ turno, half, crewIndex, crew, people, pById, availability, assignments, saveAssign, alerts }) {
   const c = crew || { autista: null, capo: null, soccorritori: [], size: 4 };
-  const size = c.size || (c.soccorritori?.length === 1 ? 3 : 4); // 3 o 4
-  const nSocc = size - 2; // 1 o 2 soccorritori
+  const shape = crewShape(c);
+  const wantAutista = shape.wantAutista;
+  const wantCapo = shape.wantCapo;
+  const nSocc = shape.nSocc; // 0..3 soccorritori
 
   // rimpiazzi segnalati dagli assenti per QUESTO turno (nome, squadra, ruolo, chi l'ha proposto)
   const subsSuggeriti = useMemo(() => {
@@ -2406,26 +2409,32 @@ function CrewEditor({ turno, half, crewIndex, crew, people, pById, availability,
     if (role === "soccorritori") {
       target.soccorritori = target.soccorritori || [];
       target.soccorritori[idx] = value || null;
-      target.soccorritori = target.soccorritori.filter((x, i) => i < 2);
+      target.soccorritori = target.soccorritori.filter((x, i) => i < 3);
     } else {
       target[role] = value || null;
     }
     saveAssign(next);
   };
 
-  const setSize = (newSize) => {
-    const s = Math.max(3, Math.min(4, newSize));
-    const next = JSON.parse(JSON.stringify(assignments));
-    if (!next[turno.id]) next[turno.id] = { pre: [], post: [] };
-    if (!next[turno.id][half]) next[turno.id][half] = [];
-    while (next[turno.id][half].length <= crewIndex)
-      next[turno.id][half].push({ autista: null, capo: null, soccorritori: [], size: 4 });
-    const target = next[turno.id][half][crewIndex];
-    target.size = s;
-    if (s === 3) {
-      target.soccorritori = (target.soccorritori || []).slice(0, 1); // tolgo il 2°
-    }
-    saveAssign(next);
+  // scrive la "forma" dell'equipaggio (autista sì/no, capo sì/no, n. soccorritori 0..3).
+  // Passa sempre al nuovo formato (wantAutista/wantCapo/nSocc) e pulisce gli slot disattivati.
+  const applyShape = (next) => {
+    const nextShape = { wantAutista, wantCapo, nSocc, ...next };
+    nextShape.nSocc = Math.max(0, Math.min(3, nextShape.nSocc));
+    const data = JSON.parse(JSON.stringify(assignments));
+    if (!data[turno.id]) data[turno.id] = { pre: [], post: [] };
+    if (!data[turno.id][half]) data[turno.id][half] = [];
+    while (data[turno.id][half].length <= crewIndex)
+      data[turno.id][half].push({ autista: null, capo: null, soccorritori: [], size: 4 });
+    const target = data[turno.id][half][crewIndex];
+    target.wantAutista = nextShape.wantAutista;
+    target.wantCapo = nextShape.wantCapo;
+    target.nSocc = nextShape.nSocc;
+    delete target.size; // dal vecchio formato al nuovo
+    if (!nextShape.wantAutista) target.autista = null;
+    if (!nextShape.wantCapo) target.capo = null;
+    target.soccorritori = (target.soccorritori || []).slice(0, nextShape.nSocc);
+    saveAssign(data);
   };
 
   const setField = (field, value) => {
@@ -2466,9 +2475,23 @@ function CrewEditor({ turno, half, crewIndex, crew, people, pById, availability,
           onChange={(e) => setField("name", e.target.value)}
           title="Nome equipaggio (modificabile)"
         />
-        <div style={S.sizeToggle}>
-          <button style={{ ...S.sizeBtn, ...(size === 3 ? S.sizeBtnOn : {}) }} onClick={() => setSize(3)}>3</button>
-          <button style={{ ...S.sizeBtn, ...(size === 4 ? S.sizeBtnOn : {}) }} onClick={() => setSize(4)}>4</button>
+      </div>
+      <div style={S.shapeRow}>
+        <button
+          style={{ ...S.shapeBtn, ...(wantAutista ? S.shapeBtnOn : {}) }}
+          onClick={() => applyShape({ wantAutista: !wantAutista })}
+          title="Questo equipaggio ha un autista?"
+        >🚑 Autista {wantAutista ? "✓" : "✗"}</button>
+        <button
+          style={{ ...S.shapeBtn, ...(wantCapo ? S.shapeBtnOn : {}) }}
+          onClick={() => applyShape({ wantCapo: !wantCapo })}
+          title="Questo equipaggio ha un capoequipaggio?"
+        >⭐ Capo {wantCapo ? "✓" : "✗"}</button>
+        <div style={S.soccStepper}>
+          <span style={S.soccStepLbl}>🧑‍⚕️ Socc.</span>
+          <button style={S.stepBtn} onClick={() => applyShape({ nSocc: nSocc - 1 })}>−</button>
+          <span style={S.stepVal}>{nSocc}</span>
+          <button style={S.stepBtn} onClick={() => applyShape({ nSocc: nSocc + 1 })}>+</button>
         </div>
       </div>
       <div style={S.crewTimesRow}>
@@ -2493,20 +2516,24 @@ function CrewEditor({ turno, half, crewIndex, crew, people, pById, availability,
           />
         </label>
       </div>
-      <SlotSelect
-        label="Autista" icon="🚑" role="autista"
-        value={c.autista}
-        options={optionsFor("autista", c.autista)}
-        subsSuggeriti={subsSuggeriti}
-        onChange={(v) => setSlot("autista", null, v)}
-      />
-      <SlotSelect
-        label="Capoequipaggio" icon="⭐" role="capo"
-        value={c.capo}
-        options={optionsFor("capo", c.capo)}
-        subsSuggeriti={subsSuggeriti}
-        onChange={(v) => setSlot("capo", null, v)}
-      />
+      {wantAutista && (
+        <SlotSelect
+          label="Autista" icon="🚑" role="autista"
+          value={c.autista}
+          options={optionsFor("autista", c.autista)}
+          subsSuggeriti={subsSuggeriti}
+          onChange={(v) => setSlot("autista", null, v)}
+        />
+      )}
+      {wantCapo && (
+        <SlotSelect
+          label="Capoequipaggio" icon="⭐" role="capo"
+          value={c.capo}
+          options={optionsFor("capo", c.capo)}
+          subsSuggeriti={subsSuggeriti}
+          onChange={(v) => setSlot("capo", null, v)}
+        />
+      )}
       {Array.from({ length: nSocc }).map((_, i) => (
         <SlotSelect
           key={i}
@@ -2540,6 +2567,23 @@ function slotName(v, pById) {
   return p ? { name: p.emoji ? `${p.emoji} ${p.name}` : p.name, ext: false } : null;
 }
 
+// forma di un equipaggio: quali posti sono previsti.
+// Retrocompatibile: se i nuovi campi mancano, uso il vecchio "size" (3 o 4)
+// -> autista + capo + (size-2) soccorritori.
+function crewShape(c) {
+  if (!c) return { wantAutista: true, wantCapo: true, nSocc: 2 };
+  const hasNew = c.wantAutista !== undefined || c.wantCapo !== undefined || c.nSocc !== undefined;
+  if (hasNew) {
+    return {
+      wantAutista: c.wantAutista !== false,
+      wantCapo: c.wantCapo !== false,
+      nSocc: Math.max(0, Math.min(3, c.nSocc ?? 2)),
+    };
+  }
+  const size = c.size || (c.soccorritori?.length === 1 ? 3 : 4);
+  return { wantAutista: true, wantCapo: true, nSocc: Math.max(0, size - 2) };
+}
+
 // costruisce i dati del foglio per un turno: equipaggi + assenti raggruppati per motivo + non risposto
 function buildSheet(turno, people, assignments, availability, crewsFor, pById, alerts, profileDiets) {
   const halfDefs = HALF_KEYS.map((key) => ({ key, label: halfLabel(turno, key) }));
@@ -2555,16 +2599,17 @@ function buildSheet(turno, people, assignments, availability, crewsFor, pById, a
     const crews = [];
     for (let i = 0; i < nCrews; i++) {
       const c = savedCrews[i] || { autista: null, capo: null, soccorritori: [], size: 4 };
-      const size = c.size || 4;
-      const need = size - 2;
+      const shape = crewShape(c);
       crews.push({
         n: i + 1,
         name: c.name || defaultCrewName(turno, h.key, i),
         inSede: c.inSede || defaultInSede(turno, h.key),
         fascia: c.fascia || defaultFascia(turno, h.key),
-        autista: slotName(c.autista, pById),
-        capo: slotName(c.capo, pById),
-        soccorritori: Array.from({ length: need }).map((_, j) => slotName(c.soccorritori?.[j], pById)).filter(Boolean),
+        wantAutista: shape.wantAutista,
+        wantCapo: shape.wantCapo,
+        autista: shape.wantAutista ? slotName(c.autista, pById) : null,
+        capo: shape.wantCapo ? slotName(c.capo, pById) : null,
+        soccorritori: Array.from({ length: shape.nSocc }).map((_, j) => slotName(c.soccorritori?.[j], pById)).filter(Boolean),
       });
     }
     return { ...h, crews };
@@ -2793,8 +2838,8 @@ function SheetView({ turno, sheet, message, pubInfo, showCalendar, meName }) {
                 <div style={S.sheetTimes}>
                   {c.inSede ? `In sede ore ${c.inSede} · ` : ""}{c.fascia}
                 </div>
-                {renderSlot("Autista", c.autista)}
-                {renderSlot("Capo", c.capo)}
+                {c.wantAutista !== false && renderSlot("Autista", c.autista)}
+                {c.wantCapo !== false && renderSlot("Capo", c.capo)}
                 {c.soccorritori.map((s, i) => renderSlot(c.soccorritori.length === 1 ? "Soccorritore" : `Soccorritore ${i + 1}`, s))}
               </div>
             ))}
@@ -3752,6 +3797,11 @@ const S = {
   sizeToggle: { display: "flex", gap: 3, background: "var(--panel)", borderRadius: 8, padding: 3 },
   sizeBtn: { width: 26, height: 24, borderRadius: 6, border: 0, background: "transparent", color: "var(--ink-soft)", fontSize: 13, fontWeight: 700 },
   sizeBtnOn: { background: "var(--cv)", color: "#fff" },
+  shapeRow: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 10 },
+  shapeBtn: { padding: "6px 10px", borderRadius: 999, border: "1px solid var(--line)", background: "var(--panel-2)", color: "var(--ink-soft)", fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap" },
+  shapeBtnOn: { background: "var(--cv)", borderColor: "var(--cv)", color: "#fff" },
+  soccStepper: { display: "flex", alignItems: "center", gap: 6, marginLeft: "auto" },
+  soccStepLbl: { fontSize: 12.5, fontWeight: 700, color: "var(--ink-soft)" },
 
   // permesso
   permTag: { fontSize: 11, fontWeight: 700, color: "var(--c-post)", marginLeft: 6 },
